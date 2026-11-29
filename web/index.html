@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta name="theme-color" content="#06040b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>BECUBECU</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #06040b;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    display: block;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+<script type="module" src="game.js"></script>
+</body>
+</html>

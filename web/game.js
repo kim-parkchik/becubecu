@@ -558,15 +558,15 @@ const MOUSE = "Mouse";
 
 const KB_1P = {
   left: ["ArrowLeft", "T:left"], right: ["ArrowRight", "T:right"], up: ["ArrowUp", "T:up"], down: ["ArrowDown", "T:down"],
-  turn_l: ["KeyQ", "T:turn_l"], turn_r: ["KeyE", "T:turn_r"], rot_l: ["KeyZ", "T:rot_l"], rot_r: ["KeyX", "T:rot_r"],
-  depth_a: ["KeyA", "T:depth_a"], depth_b: ["KeyS", "T:depth_b"], drop: ["Space", "T:drop"], flip: ["KeyC", "T:flip"],
+  turn_l: ["KeyQ", "T:turn_l"], turn_r: ["KeyE", "T:turn_r"], rot_l: ["KeyZ"], rot_r: ["KeyX"],
+  depth_a: ["KeyA"], depth_b: ["KeyS"], drop: ["Space", "T:drop"], flip: ["KeyC", "T:flip"],
   hide: ["KeyV", "T:hide"], alt: true,
 };
 // 2人対戦: 1P はキーボードの左側、2P は右側（矢印キーのまわり）
 const KB_VS1 = {
   left: ["KeyA", "T:left"], right: ["KeyD", "T:right"], up: ["KeyW", "T:up"], down: ["KeyS", "T:down"],
-  turn_l: ["KeyQ", "T:turn_l"], turn_r: ["KeyE", "T:turn_r"], rot_l: ["KeyF", "T:rot_l"], rot_r: ["KeyG", "T:rot_r"],
-  depth_a: ["KeyR", "T:depth_a"], depth_b: ["KeyT", "T:depth_b"], drop: ["KeyX", "T:drop"], flip: ["KeyC", "T:flip"],
+  turn_l: ["KeyQ", "T:turn_l"], turn_r: ["KeyE", "T:turn_r"], rot_l: ["KeyF"], rot_r: ["KeyG"],
+  depth_a: ["KeyR"], depth_b: ["KeyT"], drop: ["KeyX", "T:drop"], flip: ["KeyC", "T:flip"],
   hide: ["KeyV", "T:hide"],
 };
 const KB_VS2 = {
@@ -662,6 +662,29 @@ class Field {
     return false;
   }
 
+  // 軸（1個目のキューブ）を列 (tx, tz) へ。今の高さのまま、ふさがっていない列をたどって行ける場合だけ動かす
+  moveTo(tx, tz) {
+    if (this.state !== "fall") return false;
+    const p0 = this.piece;
+    if (p0.x === tx && p0.z === tz) return false;
+    const seen = new Set([p0.x * N + p0.z]), q = [[p0.x, p0.z]];
+    while (q.length) {
+      const [x, z] = q.shift();
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, nz = z + dz;
+        if (seen.has(nx * N + nz) || !this.fits({ ...p0, x: nx, z: nz })) continue;
+        if (nx === tx && nz === tz) {
+          this.piece = { ...p0, x: nx, z: nz };
+          this.sfx(SE_MOVE, false);
+          return true;
+        }
+        seen.add(nx * N + nz);
+        q.push([nx, nz]);
+      }
+    }
+    return false;
+  }
+
   moveRel(ix, iz) {
     const r = R[this.k & 3], f = F[this.k & 3];
     let moved = false;
@@ -689,6 +712,19 @@ class Field {
     if (d < 0) cyc.reverse();
     const i = cyc.findIndex(o => sameO(o, this.piece.o));
     if (i >= 0 && this.rotateTo(cyc[(i + 1) % 4])) this.sfx(SE_ROT, false);
+  }
+
+  // 軸 a（単位ベクトル）のまわりに 90° 回す（d = 1 で右ねじの向き）。
+  // 向きが変わらない（軸とペアが平行）ときは "same" を返す
+  rotateAxis(a, d) {
+    if (this.state !== "fall") return false;
+    const o = this.piece.o, ax = a.map(v => v * d);
+    const dot = ax[0] * o[0] + ax[1] * o[1] + ax[2] * o[2];
+    const cr = [ax[1] * o[2] - ax[2] * o[1], ax[2] * o[0] - ax[0] * o[2], ax[0] * o[1] - ax[1] * o[0]];
+    const n = cr.map((v, i) => v + dot * ax[i]);
+    if (sameO(n, o)) return "same";
+    if (this.rotateTo(n)) { this.sfx(SE_ROT, false); return true; }
+    return false;
   }
 
   update(soft) {
@@ -1361,7 +1397,7 @@ class App {
       return;
     }
     if (this.paused) {
-      if (Input.btnp(MOUSE)) this.setPaused(false);
+      if (Input.btnp(MOUSE) || Input.btnp("T:cube")) this.setPaused(false);
       return;
     }
     this.bgmT += DT;
@@ -1398,7 +1434,7 @@ class App {
     let d = 0;
     if (Input.btnp("ArrowLeft") || Input.btnp("T:left") || Input.btnp(pad(1, "LEFT"))) d = -1;
     if (Input.btnp("ArrowRight") || Input.btnp("T:right") || Input.btnp(pad(1, "RIGHT"))) d = 1;
-    if (["T:drop", "T:rot_r", "T:rot_l", "T:depth_a", "T:depth_b"].some(k => Input.btnp(k))) enter = true;
+    if (["T:drop", "T:cube"].some(k => Input.btnp(k))) enter = true;
     if (Input.btnp(MOUSE)) {
       if (Input.my >= 92 && Input.my < 116) d = 1;   // 色の行をタップすると次の組み合わせへ
       else enter = true;
@@ -1697,16 +1733,17 @@ class App {
     if (this.best[0] && !vs) ctext(cx, 118, `BEST  LEVEL ${this.best[0]}  SCORE ${this.best[1]}`, GOLD, 1);
     if (Layout.touch) {
       const th = [
-        ["PAD", "MOVE  (UP = AWAY)"],
-        ["ROTATE", "SPIN ON SCREEN / TIP FRONT-BACK"],
+        ["GRID", "TAP A COLUMN TO MOVE (UP = AWAY)"],
+        ["CUBE", "SWIPE: ROLL   EDGE: TWIST"],
+        ["", "TAP: SPIN (LEFT/RIGHT HALF)"],
         ["DROP", "HOLD TO DROP FAST"],
         ["TURN", "TURN PILLAR 90  (OR DRAG IT)"],
         ["FLIP", "FLIP PILLAR (GAUGE FULL)"],
         ["HIDE", "HOLD: HIDE FRONT ROW"],
-        ["UP/DOWN", "CHANGE MODE   L/R  COLORS"],
+        ["TAP", "MODE / COLORS ROW TO CHANGE"],
       ];
       th.forEach(([k, d], i) => {
-        const y = 134 + i * 11;
+        const y = 130 + i * 10.5;
         txt(cx - 92, y, k, CY, 1);
         txt(cx - 48, y, d, MUTE, 1);
       });
@@ -1787,30 +1824,26 @@ function resize() {
 }
 
 // ---------- タッチのボタン
-const TOUCH_IDS = ["T:left", "T:right", "T:up", "T:down", "T:turn_l", "T:turn_r", "T:rot_l", "T:rot_r",
-                   "T:depth_a", "T:depth_b", "T:drop", "T:flip", "T:hide", "T:pause"];
+const TOUCH_IDS = ["T:turn_l", "T:turn_r", "T:cube", "T:grid",
+                   "T:drop", "T:flip", "T:hide", "T:pause"];
+const CUBE_STEP = 0.5;      // 回転キューブ: 半径に対してこの割合だけ指を動かすと 90° 回る
+const CUBE_TWIST = 0.6;     // 半径のこの割合より外側から始めたドラッグは「縁をなぞる」（画面内の回転）
 
 const Touch = {
   buttons: [],          // { id, x, y, w, h, round, icon, label }
   owner: new Map(),     // 指（pointerId）→ 押しているボタンの id
   gamePointer: null,    // ゲーム画面をさわっている指
+  cube: null,           // 回転キューブをさわっている指の状態
+  cubeAnim: null,       // 指を離したあと、途中まで回した見た目を戻すための状態
+  grid: null,           // 3x3 マスをさわっている指 { pid, cell }
 
   layout() {
     const B = [];
     const add = (id, x, y, w, h, icon, label = "", round = false) => B.push({ id, x, y, w, h, icon, label, round });
-    const dpad = (cx, cy, sz, gap) => {
-      add("T:up", cx - sz / 2, cy - gap - sz / 2, sz, sz, "up");
-      add("T:down", cx - sz / 2, cy + gap - sz / 2, sz, sz, "down");
-      add("T:left", cx - gap - sz / 2, cy - sz / 2, sz, sz, "left");
-      add("T:right", cx + gap - sz / 2, cy - sz / 2, sz, sz, "right");
-    };
-    const rots = (cx, cy, r, gap) => {
-      // パッドの A/B/X/Y と同じ並び: 下=右回り, 右=左回り, 左=手前へ倒す, 上=奥へ倒す
-      add("T:rot_r", cx - r, cy + gap - r, r * 2, r * 2, "cw", "", true);
-      add("T:rot_l", cx + gap - r, cy - r, r * 2, r * 2, "ccw", "", true);
-      add("T:depth_a", cx - gap - r, cy - r, r * 2, r * 2, "tip_near", "", true);
-      add("T:depth_b", cx - r, cy - gap - r, r * 2, r * 2, "tip_far", "", true);
-    };
+    // 3x3 マス: 盤面を真上から見た図。置きたい列をタップ（指をすべらせてもよい）
+    const grid = (cx, cy, s) => add("T:grid", cx - s / 2, cy - s / 2, s, s, "grid");
+    // 回転キューブ: 落ちてくるペアを大きく映した円。指でくりくり回す
+    const cube = (cx, cy, r) => add("T:cube", cx - r, cy - r, r * 2, r * 2, "cube", "", true);
     if (Layout.kind === "portrait") {
       const y0 = HGT, ph = Layout.LH - HGT;
       const k = Math.min(1, ph / PANEL_H);     // 置き場が狭いときは全体を縮める
@@ -1820,9 +1853,9 @@ const Touch = {
       add("T:hide", 120, Y(6), 40, 22 * k, "", "HIDE");
       add("T:flip", 164, Y(6), 50, 22 * k, "", "FLIP");
       add("T:pause", 222, Y(6), 28, 22 * k, "pause");
-      const s1 = 34 * Math.min(1, k * 1.08), g1 = 35 * k;
-      dpad(55, Y(98), s1, g1);
-      rots(200, Y(98), 17 * Math.min(1, k * 1.08), g1);
+      const s1 = 34 * Math.min(1, k * 1.08), g1 = 35 * k;   // 3x3 マスの大きさの目安
+      grid(55, Y(98), Math.min(104, 2 * g1 + s1));
+      cube(203, Y(100), Math.min(50, 48 * k + 4));
       add("T:drop", 110, Y(66), 36, 96 * k, "drop", "DROP");
     } else if (Layout.kind === "landscape") {
       const sw = Layout.gx;   // 左右の置き場の幅
@@ -1830,11 +1863,11 @@ const Touch = {
       const L = sw / 2, Rx = Layout.LW - sw / 2;
       add("T:turn_l", L - 50 * k, 10, 46 * k, 24, "turn_l", "TURN");
       add("T:turn_r", L + 4 * k, 10, 46 * k, 24, "turn_r", "TURN");
-      dpad(L, 150, 36 * k, 38 * k);
+      grid(L, 150, Math.min(110, sw - 16));
       add("T:hide", Rx - 62 * k, 10, 40 * k, 24, "", "HIDE");
       add("T:flip", Rx - 18 * k, 10, 50 * k, 24, "", "FLIP");
       add("T:pause", Rx + 36 * k, 10, 26 * k, 24, "pause");
-      rots(Rx, 118, 18 * k, 38 * k);
+      cube(Rx, 116, Math.min(58, sw / 2 - 6));
       add("T:drop", Rx - 44 * k, 196, 88 * k, 44, "drop", "DROP");
     }
     this.buttons = B;
@@ -1843,6 +1876,10 @@ const Touch = {
   hit(x, y) {
     for (const b of this.buttons) {
       const pad_ = 3;   // 指は大きいので、少し外側まで当たりにする
+      if (b.id === "T:cube") {
+        if (Math.hypot(x - b.x - b.w / 2, y - b.y - b.h / 2) <= b.w / 2 + pad_) return b;
+        continue;
+      }
       if (x >= b.x - pad_ && x < b.x + b.w + pad_ && y >= b.y - pad_ && y < b.y + b.h + pad_) return b;
     }
     return null;
@@ -1868,29 +1905,267 @@ const Touch = {
 
   down(e, x, y) {
     const b = this.hit(x, y);
+    if (b && b.id === "T:cube") {
+      if (this.cube) return true;   // 2本目の指は無視
+      const cx = b.x + b.w / 2, cy = b.y + b.h / 2, R = b.w / 2;
+      const r0 = Math.hypot(x - cx, y - cy);
+      this.cube = { pid: e.pointerId, b, cx, cy, R, x, y, path: 0, t0: performance.now(),
+                    axis: r0 > R * CUBE_TWIST ? "t" : null, f: 0, px: 0, py: 0, ang: Math.atan2(y - cy, x - cx) };
+      this.cubeAnim = null;
+      return true;
+    }
+    if (b && b.id === "T:grid") {
+      if (this.grid) return true;
+      this.grid = { pid: e.pointerId, b, cell: null };
+      if (this.canRotate()) this.gridTo(x, y);
+      else { Input.press("T:cube"); Input.release("T:cube"); }   // メニューや一時停止では決定
+      return true;
+    }
     if (b) { this.setOwner(e.pointerId, b.id); return true; }
     return false;
   },
 
   move(e, x, y) {
-    if (!this.owner.has(e.pointerId)) return false;
-    // 十字は指をすべらせて別の向きに移れるようにする
-    const cur = this.owner.get(e.pointerId);
-    const b = this.hit(x, y);
-    const isPad = id => ["T:up", "T:down", "T:left", "T:right"].includes(id);
-    if (b && b.id !== cur && isPad(cur) && isPad(b.id)) this.setOwner(e.pointerId, b.id);
-    return true;
+    if (this.cube && e.pointerId === this.cube.pid) { this.cubeMove(x, y); return true; }
+    if (this.grid && e.pointerId === this.grid.pid) { if (this.canRotate()) this.gridTo(x, y); return true; }
+    return this.owner.has(e.pointerId);
   },
 
   up(e) {
+    if (this.cube && e.pointerId === this.cube.pid) { this.cubeEnd(); return true; }
+    if (this.grid && e.pointerId === this.grid.pid) { this.grid = null; return true; }
     if (!this.owner.has(e.pointerId)) return false;
     this.setOwner(e.pointerId, null);
     return true;
   },
 
+  // --- 回転キューブの操作
+  canRotate() {
+    const a = app;
+    return !a.over && !a.paused && a.trans === null && !a.demo && a.P.state === "fall" && a.P.piece !== null;
+  },
+
+  // ジェスチャーの種類 → 盤面の軸（今の視点の向きで決まる）
+  //   h: 横スワイプ = 縦軸まわり（右へ動かすと手前の面が右へ）
+  //   v: 縦スワイプ = 画面の横軸まわり（下へ動かすと上の面が手前へ）
+  //   t: 縁をなぞる = 画面の奥行き軸まわり（時計回りでペアも時計回り）
+  axisVec(kind, k) {
+    k &= 3;
+    if (kind === "h") return [0, 1, 0];
+    if (kind === "v") return [R[k][0], 0, R[k][1]];
+    return [F[k][0], 0, F[k][1]];
+  },
+
+  cubeMove(x, y) {
+    const g = this.cube;
+    const dx = x - g.x, dy = y - g.y;
+    g.x = x; g.y = y;
+    g.path += Math.hypot(dx, dy);
+    if (g.axis === "t") {
+      const a = Math.atan2(y - g.cy, x - g.cx);
+      let da = a - g.ang;
+      if (da > Math.PI) da -= Math.PI * 2;
+      if (da < -Math.PI) da += Math.PI * 2;
+      g.ang = a;
+      this.cubeTurn(da / (Math.PI / 3));   // 60° なぞると 90° 回る
+      return;
+    }
+    // 少したまってから向きを決める。回し途中でなければ、縦横を切り替えられる
+    g.px += dx; g.py += dy;
+    if (Math.hypot(g.px, g.py) < 3) return;
+    const dom = Math.abs(g.px) >= Math.abs(g.py) ? "h" : "v";
+    if (g.axis !== dom && Math.abs(g.f) < 0.2) { g.axis = dom; g.f = 0; }
+    const d = g.axis === "h" ? g.px : g.py;
+    g.px = g.py = 0;
+    this.cubeTurn(d / (g.R * CUBE_STEP));
+  },
+
+  cubeTurn(df) {
+    const g = this.cube;
+    g.f += df;
+    while (Math.abs(g.f) >= 0.5) {
+      const s = Math.sign(g.f);
+      const r = this.canRotate() ? app.P.rotateAxis(this.axisVec(g.axis, app.P.k), s) : false;
+      if (r) {
+        g.f -= s;
+        if (r === true && navigator.vibrate) navigator.vibrate(8);
+      } else {
+        g.f = s * 0.42;   // 回せないときは、ここで止まって押し返す
+        break;
+      }
+    }
+  },
+
+  cubeEnd() {
+    const g = this.cube;
+    this.cube = null;
+    const tap = g.path < 6 && performance.now() - g.t0 < 350;
+    if (tap) {
+      if (this.canRotate()) {
+        // タップ: 右半分は時計回り、左半分は反時計回り（画面内の回転）
+        app.P.rotateAxis(this.axisVec("t", app.P.k), g.x >= g.cx ? 1 : -1);
+      } else {
+        Input.press("T:cube");   // メニューや一時停止では決定ボタンとして使う
+        Input.release("T:cube");
+      }
+      return;
+    }
+    if (g.axis && g.f) this.cubeAnim = { axis: g.axis, f: g.f };
+  },
+
+  // マス (i, j)（左上が 0, 0。上 = 奥）→ 盤面の列。今の視点の向きに合わせる
+  cellToBoard(i, j, k) {
+    const r = R[k & 3], f = F[k & 3], a = i - 1, d = 1 - j;
+    return [1 + r[0] * a + f[0] * d, 1 + r[1] * a + f[1] * d];
+  },
+
+  gridTo(x, y) {
+    const g = this.grid, b = g.b, cs = b.w / 3;
+    const i = Math.floor((x - b.x) / cs), j = Math.floor((y - b.y) / cs);
+    if (i < 0 || i > 2 || j < 0 || j > 2) return;
+    if (g.cell && g.cell[0] === i && g.cell[1] === j) return;
+    g.cell = [i, j];
+    const P = app.P, [tx, tz] = this.cellToBoard(i, j, P.k), o = P.piece.o;
+    // 1個目をそこへ。はみ出すなら 2個目がそこへ来るように
+    const ok = (P.piece.x === tx && P.piece.z === tz) || P.moveTo(tx, tz) ||
+               ((P.piece.x + o[0] === tx && P.piece.z + o[2] === tz) || P.moveTo(tx - o[0], tz - o[2]));
+    if (ok && navigator.vibrate) navigator.vibrate(6);
+  },
+
+  drawGrid(game, b) {
+    const P = game.P, cs = b.w / 3, k = P.k;
+    const live = this.canRotate() && P.piece;
+    const pc = new Map();   // 列 → ペアの色（下から順に）
+    if (live) for (const [x, y, z, c] of P.cells()) {
+      const key = x * N + z;
+      if (!pc.has(key)) pc.set(key, []);
+      pc.get(key).push([y, c]);
+    }
+    for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) {
+      const [bx, bz] = this.cellToBoard(i, j, k);
+      const x0 = b.x + i * cs + 1.5, y0 = b.y + j * cs + 1.5, w = cs - 3;
+      const on = this.grid && this.grid.cell && this.grid.cell[0] === i && this.grid.cell[1] === j;
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(x0, y0, w, w, 4) : ctx.rect(x0, y0, w, w);
+      ctx.fillStyle = col(on ? CY_DIM : PANEL);
+      ctx.fill();
+      // 積んである高さ: 下からうすく満たし、いちばん上の色を縁に出す
+      const h = top(P.g, bx, bz);
+      if (h) {
+        ctx.clip();
+        const c = P.g[idx(bx, h - 1, bz)];
+        ctx.globalAlpha = alpha * 0.45;
+        ctx.fillStyle = col(FILL(c, 5));
+        const fh = w * Math.min(1, h / VIS);
+        ctx.fillRect(x0, y0 + w - fh, w, fh);
+        ctx.globalAlpha = alpha;
+      }
+      ctx.restore();
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(x0, y0, w, w, 4) : ctx.rect(x0, y0, w, w);
+      ctx.lineWidth = on ? 1.6 : 1;
+      ctx.strokeStyle = col(on ? WHITE : LINE);
+      ctx.stroke();
+      ctx.restore();
+      if (h) txt(x0 + 3, y0 + 2, String(h), MUTE, 1);
+      // 落ちてくるペア: 縦に並んでいれば大小2つの四角を重ねる
+      const cl = pc.get(bx * N + bz);
+      if (cl) {
+        cl.sort((p, q) => p[0] - q[0]);
+        cl.forEach(([, c], n) => {
+          const s = cl.length === 2 ? (n === 0 ? 0.62 : 0.34) : 0.5;
+          const m = w * (1 - s) / 2;
+          rect(x0 + m, y0 + m, w * s, w * s, FILL(c, 11));
+          rectb(x0 + m, y0 + m, w * s, w * s, BR(c));
+        });
+      }
+    }
+    // 「奥」の目印
+    ctext(b.x + b.w / 2, b.y - 8, "AWAY", MUTE, 1);
+  },
+
+  drawCube(game, b) {
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2, R = b.w / 2;
+    const P = game.P, v = game.pv, g = this.cube;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.fillStyle = col(PANEL);
+    ctx.fill();
+    ctx.lineWidth = g ? 1.6 : 1;
+    ctx.strokeStyle = col(g ? CY : LINE);
+    ctx.stroke();
+    // 縁をなぞる場所の目印（内側のうすい円）
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * CUBE_TWIST, 0, Math.PI * 2);
+    ctx.globalAlpha = g && g.axis === "t" ? 0.9 : 0.35;
+    ctx.setLineDash([2, 3]);
+    ctx.lineWidth = 0.8;
+    ctx.strokeStyle = col(g && g.axis === "t" ? CY : LINE);
+    ctx.stroke();
+    ctx.restore();
+    ctx.globalAlpha = alpha;
+
+    // 映すペア: 落下中ならそのペア、なければ次のペア
+    const live = this.canRotate() || (P.state === "fall" && P.piece && !game.over);
+    let ca, cb, o;
+    if (live && P.piece) { ca = P.piece.a; cb = P.piece.b; o = P.piece.o; }
+    else { const pr = game.seq.length ? game.pairAt(P.seqI) : [1, 2]; ca = pr[0]; cb = pr[1]; o = [0, 1, 0]; }
+    // 回し途中の見た目
+    let ax = null, th = 0;
+    const st = g || this.cubeAnim;
+    if (st && st.axis) { ax = this.axisVec(st.axis, P.k); th = st.f * Math.PI / 2; }
+    if (!g && this.cubeAnim) {
+      this.cubeAnim.f *= 0.72;
+      if (Math.abs(this.cubeAnim.f) < 0.01) this.cubeAnim = null;
+    }
+    if (!live && game.over && !g) { ax = [0, 1, 0]; th = frameCount * 0.025; }   // タイトル画面ではゆっくり回して見せる
+    if (!v.rv) return;
+    const rv = v.rv, uv = v.uv, fv = v.fv;
+    const dot = (a, c) => a[0] * c[0] + a[1] * c[1] + a[2] * c[2];
+    const tf = p => ax ? rot(p, ax, th) : p;
+    const unit = R / 2.25, S = 0.44;
+    const pr = p => [cx + dot(p, rv) * unit, cy - dot(p, uv) * unit];
+    const cubes = [[[0, 0, 0], ca], [o, cb]].map(([c0, c]) => ({ c0, c, depth: dot(tf(c0), fv) }));
+    cubes.sort((p, q) => q.depth - p.depth);   // 奥から描く
+    ctx.lineCap = "round";
+    for (const { c0, c } of cubes) {
+      const P2 = [];
+      for (let i = 0; i < 8; i++) {
+        P2.push(pr(tf([c0[0] + (i & 1 ? S : -S), c0[1] + (i & 2 ? S : -S), c0[2] + (i & 4 ? S : -S)])));
+      }
+      const faces = [];
+      for (let a = 0; a < 3; a++) for (const s of [0, 1]) {
+        const n0 = [0, 0, 0];
+        n0[a] = s ? 1 : -1;
+        const n = tf(n0);
+        if (dot(n, fv) >= 0) continue;
+        const bb = (a + 1) % 3, d = (a + 2) % 3, base = s << a;
+        faces.push([dot(LIGHT, n), [base, base | 1 << bb, base | 1 << bb | 1 << d, base | 1 << d]]);
+      }
+      for (const [li, q] of faces) {
+        const lit = 0.22 + 0.78 * Math.max(0, li);
+        poly(q.map(k => P2[k]), FILL(c, Math.trunc(lit * 15.99)));
+      }
+      for (const [, q] of faces) {
+        for (let e = 0; e < 4; e++) {
+          const p1 = P2[q[e]], p2 = P2[q[(e + 1) % 4]];
+          ctx.globalAlpha = alpha * 0.55;
+          line(p1[0], p1[1], p2[0], p2[1], GLOW(c), 3.4);
+          ctx.globalAlpha = alpha;
+          line(p1[0], p1[1], p2[0], p2[1], BR(c), 1.5);
+        }
+      }
+    }
+  },
+
   draw(game) {
     const P = game.P;
     for (const b of this.buttons) {
+      if (b.id === "T:cube") { this.drawCube(game, b); continue; }
+      if (b.id === "T:grid") { this.drawGrid(game, b); continue; }
       const on = this.isDown(b.id);
       let accent = CY;
       if (b.id === "T:flip" && P.gauge >= GAUGE_MAX && !game.over) accent = Math.floor(frameCount / 10) % 2 ? GOLD : WHITE;
@@ -1921,10 +2196,6 @@ const Touch = {
       case "down": tri([[cx, cy + s], [cx + s, cy - s * 0.6], [cx - s, cy - s * 0.6]]); break;
       case "left": tri([[cx - s, cy], [cx + s * 0.6, cy - s], [cx + s * 0.6, cy + s]]); break;
       case "right": tri([[cx + s, cy], [cx - s * 0.6, cy - s], [cx - s * 0.6, cy + s]]); break;
-      case "cw": this.arcArrow(cx, cy, b.w * 0.27, 1, 1, c); break;
-      case "ccw": this.arcArrow(cx, cy, b.w * 0.27, 1, -1, c); break;
-      case "tip_near": this.arcArrow(cx, cy, b.w * 0.27, 0.45, 1, c); break;
-      case "tip_far": this.arcArrow(cx, cy, b.w * 0.27, 0.45, -1, c); break;
       case "drop": {
         const h = Math.min(b.w, b.h) * 0.16;
         const ix = Layout.kind === "landscape" ? cx - 18 : cx;   // 横持ちは文字を右に並べる
@@ -1951,26 +2222,7 @@ const Touch = {
       if (b.id === "T:drop" && Layout.kind === "landscape") lx = cx + 10;
       ctext(lx, ly, b.label, c, 1);
     }
-  },
-
-  arcArrow(cx, cy, r, sx, dir, c) {
-    // 円（sx < 1 なら縦長の楕円 = 手前/奥へ倒す向き）に沿った矢印
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(sx, 1);
-    const a0 = -Math.PI * 0.85, a1 = Math.PI * 0.45;
-    ctx.beginPath();
-    ctx.arc(0, 0, r, a0, a1);
-    ctx.restore();
-    ctx.stroke();
-    // 矢じり（右回りなら a1 側、左回りなら a0 側）
-    const ang = dir > 0 ? a1 : a0;
-    const px = cx + Math.cos(ang) * r * sx, py = cy + Math.sin(ang) * r;
-    const tx = -Math.sin(ang) * sx * dir, ty = Math.cos(ang) * dir;   // 進む向き
-    const l = Math.hypot(tx, ty), ux = tx / l, uy = ty / l;
-    const h = r * 0.55;
-    poly([[px + ux * h, py + uy * h], [px - uy * h * 0.6, py + ux * h * 0.6], [px + uy * h * 0.6, py - ux * h * 0.6]], c);
-  },
+  }
 };
 
 function setTouchMode(on) {

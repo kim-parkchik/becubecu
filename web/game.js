@@ -1540,6 +1540,9 @@ class App {
     // 画面全体（ボタンの場所も含む）を塗ってから、ゲーム画面を所定の位置に描く
     ctx.fillStyle = col(BG);
     ctx.fillRect(0, 0, Layout.LW, Layout.LH);
+    // スマホ（タッチ操作）では自分の盤を右に置く
+    this.pv.ox = Layout.touch ? 148 : 4;
+    this.cv.ox = Layout.touch ? 4 : 148;
     ctx.save();
     ctx.translate(Layout.gx, Layout.gy);
     this.drawGame();

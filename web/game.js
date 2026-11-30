@@ -1457,11 +1457,33 @@ class App {
     if (Input.btnp(MOUSE) && !this.overlayOn()) {
       for (const [v, f] of views) {
         if (!this.over && this.inGauge(v, mx, my)) { f.flip(); return; }   // ゲージをタップで反転
-        if (v.contains(mx, my)) this.drag = { v, f, x: mx, y: my, k: f.k, yaw: f.k * Math.PI / 2 + 0.35, elev: v.elev };
+        if (!v.contains(mx, my)) continue;
+        // スマホ: 自分の盤をなぞるとキューブが動く（場の回転は TURN ボタンだけ）
+        if (Layout.touch && f === this.P) this.drag = { move: true, v, f, x: mx, y: my, ax: 0, ay: 0 };
+        else this.drag = { v, f, x: mx, y: my, k: f.k, yaw: f.k * Math.PI / 2 + 0.35, elev: v.elev };
       }
     }
     if (this.drag === null) return;
     const { v, f } = this.drag;
+    if (this.drag.move) {
+      const d = this.drag;
+      if (!Input.btn(MOUSE)) { this.drag = null; return; }
+      d.ax += mx - d.x; d.ay += my - d.y;
+      d.x = mx; d.y = my;
+      while (Math.abs(d.ax) >= MOVE_STEP) {
+        const s = Math.sign(d.ax);
+        d.ax -= s * MOVE_STEP;
+        if (!f.moveRel(s, 0)) d.ax = 0;
+        else if (navigator.vibrate) navigator.vibrate(6);
+      }
+      while (Math.abs(d.ay) >= MOVE_STEP) {
+        const s = Math.sign(d.ay);
+        d.ay -= s * MOVE_STEP;
+        if (!f.moveRel(0, -s)) d.ay = 0;   // 上へなぞると奥へ
+        else if (navigator.vibrate) navigator.vibrate(6);
+      }
+      return;
+    }
     if (Input.btn(MOUSE)) {
       const off = -(mx - this.drag.x) * 0.032;
       v.dragYaw = this.drag.yaw + off;
@@ -1736,11 +1758,11 @@ class App {
     if (this.best[0] && !vs) ctext(cx, 118, `BEST  LEVEL ${this.best[0]}  SCORE ${this.best[1]}`, GOLD, 1);
     if (Layout.touch) {
       const th = [
-        ["GRID", "TAP A COLUMN TO MOVE (UP = AWAY)"],
+        ["MOVE", "DRAG YOUR BOARD / TAP THE GRID"],
         ["CUBE", "SWIPE: ROLL   EDGE: TWIST"],
         ["", "TAP: SPIN (LEFT/RIGHT HALF)"],
         ["DROP", "HOLD TO DROP FAST"],
-        ["TURN", "TURN PILLAR 90  (OR DRAG IT)"],
+        ["TURN", "TURN PILLAR 90"],
         ["FLIP", "FLIP PILLAR (GAUGE FULL)"],
         ["HIDE", "HOLD: HIDE FRONT ROW"],
         ["TAP", "MODE / COLORS ROW TO CHANGE"],
@@ -1796,6 +1818,7 @@ Audio.init();
 // ---------- 画面の割り付け
 // スマホ（タッチ）のときは、ゲーム画面の下（縦持ち）か左右（横持ち）にボタンを置く
 const Layout = { LW: W, LH: HGT, gx: 0, gy: 0, touch: false, kind: "none" };
+const MOVE_STEP = 14;    // スマホで盤をなぞったとき、この距離ごとに1列動く（論理座標）
 const PANEL_H = 176;   // 縦持ちのボタン置き場の高さ（論理座標）
 const SIDE_W = 132;    // 横持ちの左右のボタン置き場の幅
 
@@ -1851,11 +1874,12 @@ const Touch = {
       const y0 = HGT, ph = Layout.LH - HGT;
       const k = Math.min(1, ph / PANEL_H);     // 置き場が狭いときは全体を縮める
       const Y = v => y0 + v * k;
-      add("T:turn_l", 6, Y(6), 46, 22 * k, "turn_l", "TURN");
-      add("T:turn_r", 56, Y(6), 46, 22 * k, "turn_r", "TURN");
-      add("T:hide", 120, Y(6), 40, 22 * k, "", "HIDE");
-      add("T:flip", 164, Y(6), 50, 22 * k, "", "FLIP");
-      add("T:pause", 222, Y(6), 28, 22 * k, "pause");
+      // 上の列: 一時停止, HIDE, FLIP …… TURN, TURN（よく使う TURN を右手の親指の近くに）
+      add("T:pause", 6, Y(6), 28, 22 * k, "pause");
+      add("T:hide", 40, Y(6), 40, 22 * k, "", "HIDE");
+      add("T:flip", 84, Y(6), 50, 22 * k, "", "FLIP");
+      add("T:turn_l", 154, Y(6), 46, 22 * k, "turn_l", "TURN");
+      add("T:turn_r", 204, Y(6), 46, 22 * k, "turn_r", "TURN");
       const s1 = 34 * Math.min(1, k * 1.08), g1 = 35 * k;   // 3x3 マスの大きさの目安
       grid(55, Y(98), Math.min(104, 2 * g1 + s1));
       cube(203, Y(100), Math.min(50, 48 * k + 4));
@@ -1864,12 +1888,12 @@ const Touch = {
       const sw = Layout.gx;   // 左右の置き場の幅
       const k = Math.min(1, sw / SIDE_W);
       const L = sw / 2, Rx = Layout.LW - sw / 2;
-      add("T:turn_l", L - 50 * k, 10, 46 * k, 24, "turn_l", "TURN");
-      add("T:turn_r", L + 4 * k, 10, 46 * k, 24, "turn_r", "TURN");
+      add("T:pause", L - 58 * k, 10, 26 * k, 24, "pause");
+      add("T:hide", L - 28 * k, 10, 38 * k, 24, "", "HIDE");
+      add("T:flip", L + 14 * k, 10, 44 * k, 24, "", "FLIP");
       grid(L, 150, Math.min(110, sw - 16));
-      add("T:hide", Rx - 62 * k, 10, 40 * k, 24, "", "HIDE");
-      add("T:flip", Rx - 18 * k, 10, 50 * k, 24, "", "FLIP");
-      add("T:pause", Rx + 36 * k, 10, 26 * k, 24, "pause");
+      add("T:turn_l", Rx - 50 * k, 10, 46 * k, 24, "turn_l", "TURN");
+      add("T:turn_r", Rx + 4 * k, 10, 46 * k, 24, "turn_r", "TURN");
       cube(Rx, 116, Math.min(58, sw / 2 - 6));
       add("T:drop", Rx - 44 * k, 196, 88 * k, 44, "drop", "DROP");
     }
